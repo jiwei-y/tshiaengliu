@@ -1,0 +1,60 @@
+name: Release Web Skill Package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'SKILL.md'
+      - 'prebuilt/**'
+      - 'raw/**'
+      - 'allusions/**'
+      - 'scripts/check_skill.py'
+      - '.github/workflows/release-web-skill.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-web-skill
+  cancel-in-progress: false
+
+jobs:
+  release-web-skill:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate and publish Gemini Web App skill zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/check_skill.py
+
+          DATE="$(date -u +%Y%m%d)"
+          LAST_SEQ="$(git tag -l "v${DATE}-*" | awk -F- 'NF==2 && $2 ~ /^[0-9]+$/ {n = $2 + 0; if (n > m) m = n} END {print m + 0}')"
+          TAG="v${DATE}-$((LAST_SEQ + 1))"
+          ASSET="dist/tshiaengliu-web-${TAG}.zip"
+
+          python3 scripts/check_skill.py --pack-web "${ASSET}"
+
+          NEW_DIGEST="sha256:$(sha256sum "${ASSET}" | awk '{print $1}')"
+          PREV_DIGEST="$(gh release view --json assets --jq '.assets[] | select(.name | endswith(".zip")) | .digest' 2>/dev/null | head -n 1 || true)"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ -n "${PREV_DIGEST}" ] && [ "${NEW_DIGEST}" = "${PREV_DIGEST}" ]; then
+            echo "Web skill zip unchanged (${NEW_DIGEST}); skipping duplicate release."
+            exit 0
+          fi
+
+          gh release create "${TAG}" "${ASSET}" \
+            --target "${GITHUB_SHA}" \
+            --title "tshiaengliu Web Skill ${TAG}" \
+            --generate-notes
